@@ -453,7 +453,7 @@ a.pager-btn:focus-visible {
 }
 .post-body > p:nth-child(1 of p:not(:has(img)))::first-letter {
   font-family: var(--font-mono);
-  font-weight: 700;
+  font-weight: 500;
   font-size: 66px;
   line-height: 0.8;
   float: left;
