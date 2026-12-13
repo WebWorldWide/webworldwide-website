@@ -4,6 +4,9 @@
   "description": "Admin CMS for Web World Wide blog",
   "main": "dist/admin/server.js",
   "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
   "scripts": {
     "build": "npm run build:client && tsc -p tsconfig.json && mkdir -p dist/admin/src/db && cp -R src/db/migrations dist/admin/src/db/",
     "typecheck": "tsc -p tsconfig.json --noEmit",
