@@ -98,6 +98,7 @@
   // In-flight save lock so autosave can't overlap a manual save (false 409
   // / double-create) — savePost early-returns while one is running.
   let saving = false;
+  let savePromise = null;
   // Set when the last save failed with a 409 (the on-disk copy changed, or a
   // rename target is taken). Retrying the SAME save just 409s again forever,
   // so the retry path reloads instead.
@@ -122,9 +123,11 @@
   function updateStatusPill() {
     if (!statusPill) return;
     const isDraft = draftEl?.value === 'true';
-    statusPill.textContent = isDraft ? 'DRAFT' : 'PUBLISHED';
+    // `draft: false` is intent, not proof the commit reached GitHub Pages.
+    // Keep the editor from claiming a post is live merely because it was saved.
+    statusPill.textContent = isDraft ? 'DRAFT' : 'READY';
     statusPill.classList.toggle('pub', !isDraft);
-    if (sideStatus) sideStatus.textContent = isDraft ? 'Draft' : 'Published';
+    if (sideStatus) sideStatus.textContent = isDraft ? 'Draft' : 'Ready to publish';
   }
 
   function computeMetrics() {
@@ -839,7 +842,19 @@
   }
 
   // ── Save ──────────────────────────────────────────────────
-  async function savePost() {
+  function savePost() {
+    // A manual Save & publish can race the 10-second autosave. Join the
+    // in-flight request instead of returning false and silently aborting publish.
+    if (savePromise) return savePromise;
+    const pending = performSavePost();
+    const shared = pending.finally(() => {
+      if (savePromise === shared) savePromise = null;
+    });
+    savePromise = shared;
+    return shared;
+  }
+
+  async function performSavePost() {
     if (loadFailed) {
       TE.toast('This post failed to load — reload it before saving.', 'error');
       return false;
@@ -1050,7 +1065,11 @@
       updateStatusPill();
       updatePublishAtBadge();
     }
-    if (!(await savePost())) {
+    let saved = await savePost();
+    // If the writer changed the content while an autosave was in flight, save
+    // the newer version too. Never trigger a site publish with stale editor data.
+    while (saved && isDirty) saved = await savePost();
+    if (!saved) {
       if (revertPublish) {
         draftEl.value = revertPublish.draft;
         if (revertPublish.pubAtEl) revertPublish.pubAtEl.value = revertPublish.pubAt;
