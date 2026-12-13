@@ -442,14 +442,14 @@ a.pager-btn:focus-visible {
   color: var(--ink);
   font-weight: 500;
 }
-/* Lede = first TEXT paragraph: larger, bold, with a monospace drop cap.
+/* Lede = first TEXT paragraph: larger, with a monospace drop cap.
    Many posts open with a cover image (markdown emits it as <p><img></p>),
    so "first paragraph" must skip image-only paragraphs or the lede
    styling lands on the image and the real opening line gets nothing. */
 .post-body > p:nth-child(1 of p:not(:has(img))) {
   font-size: 22px;
   line-height: 1.55;
-  font-weight: 700;
+  font-weight: 500;
 }
 .post-body > p:nth-child(1 of p:not(:has(img)))::first-letter {
   font-family: var(--font-mono);
