@@ -36,7 +36,20 @@ const getGitInstance = () => {
   // doing it here too keeps publish working regardless of the base image.
   const git = simpleGit(repoPath, {
     timeout: { block: 30_000 },
-    config: [`safe.directory=${repoPath}`],
+    // simple-git guards URL rewrite and credential-helper config as unsafe
+    // by default; these exact keys are intentional here, not user-controlled.
+    allowConfig: ['safe.directory', 'url.https://github.com/.insteadOf', 'credential.helper'],
+    config: [
+      `safe.directory=${repoPath}`,
+      // The CMS authenticates with GH_TOKEN, not an SSH agent/key. Some
+      // checkouts have origin configured as git@github.com:..., which makes
+      // fetch/push try SSH and fail inside the container. Rewrite that form to
+      // HTTPS for these Git commands; keep the token in the environment and
+      // supply it through Git's credential-helper protocol (never the URL).
+      'url.https://github.com/.insteadOf=git@github.com:',
+      'credential.helper=',
+      'credential.helper=!f() { test "$1" = get && echo "username=x-access-token" && echo "password=$GH_TOKEN"; }; f',
+    ],
   });
   return git;
 };
