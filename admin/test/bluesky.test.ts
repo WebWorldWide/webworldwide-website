@@ -31,7 +31,8 @@ let postsDir;
 //
 // We never hit the real network in CI. The factory returns an object
 // shaped like the BskyAgent surface we use: `login`, `post`,
-// `getPosts`, `getPostThread`, `uploadBlob`.
+// `getPosts`, and `getPostThread`. The mock omits blob upload so these tests
+// can check the card content without fetching a thumbnail.
 
 function makeMockAgent(overrides = {}) {
   const posted = [];
@@ -64,9 +65,6 @@ function makeMockAgent(overrides = {}) {
     },
     async getPostThread({ uri }) {
       return { data: { thread: { post: { uri }, replies: [] } } };
-    },
-    async uploadBlob() {
-      return { data: { blob: { $type: 'blob', ref: 'mockblob' } } };
     },
   };
   return agent;
@@ -177,7 +175,10 @@ test('postLink sends only the article title and a clickable URL', async () => {
   const record = agent.posted[0];
   assert.equal(record.$type, 'app.bsky.feed.post');
   assert.equal(record.text, `Blog Post: Café ☕\n${url}`);
-  assert.equal(record.embed, undefined);
+  assert.deepEqual(record.embed, {
+    $type: 'app.bsky.embed.external',
+    external: { uri: url, title: 'Café ☕', description: '' },
+  });
   const [facet] = record.facets;
   assert.equal(facet.features[0].uri, url);
   assert.equal(facet.features[0].$type, 'app.bsky.richtext.facet#link');
@@ -305,6 +306,7 @@ test('crossPostChangedPosts writes bluesky_uri back to front-matter', async () =
     mockAgent.posted[0].text,
     'Blog Post: Fresh\nhttps://webworldwide.online/blog/fresh/',
   );
+  assert.equal(mockAgent.posted[0].embed.external.description, '');
 
   // File on disk now carries the URI.
   const updated = readFileSync(join(postsDir, 'fresh.md'), 'utf-8');

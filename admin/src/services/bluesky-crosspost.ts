@@ -152,7 +152,9 @@ export async function crossPostChangedPosts(
     const url = `${baseUrl.replace(/\/+$/, '')}/blog/${slug}/`;
     const title = String(data.title || slug);
     try {
-      const result = await bluesky.postLink(agent, { title, url });
+      const cover = typeof data.cover === 'string' && data.cover.trim();
+      const coverImageUrl = new URL(cover || '/og-image.png', baseUrl).href;
+      const result = await bluesky.postLink(agent, { title, url, coverImageUrl });
       // Save the URI before writing front-matter so a retry can reuse the post.
       recordSyndication(slug, 'bluesky', result.uri);
       data.bluesky_uri = result.uri;

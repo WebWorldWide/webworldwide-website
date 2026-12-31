@@ -1137,6 +1137,9 @@ Blog Post: <title>
 <canonical post URL>
 ```
 
+Bluesky also gets a separate preview card with the article title and a
+thumbnail when available.
+
 ### Comments mirror
 
 `POST /api/comments/:id/reply` now mirrors to Bluesky when the

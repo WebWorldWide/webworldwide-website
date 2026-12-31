@@ -31,6 +31,7 @@
 
 import { getSecret } from './app-secrets.js';
 import { socialPostText } from './social-post-text.js';
+import { screenedFetch } from '../utils/ssrf.js';
 
 const DEFAULT_SERVICE = 'https://bsky.social';
 
@@ -53,6 +54,7 @@ export function getBlueskyConfig() {
 // Bluesky's hard limit is 300 graphemes (per richtext); we leave a few
 // chars of headroom for the link suffix to dodge grapheme miscounts.
 const MAX_POST_CHARS = 300;
+const MAX_CARD_IMAGE_BYTES = 1_000_000;
 
 /**
  * Factory that returns a BskyAgent-shaped object. Tests can swap this
@@ -185,8 +187,43 @@ export function parseAtUri(atUri) {
   return { repo, collection, rkey };
 }
 
-/** Post an article title and a clickable URL as a single Bluesky record. */
-export async function postLink(agent, { title, url }) {
+/** Build the separate preview card without adding a description or excerpt. */
+async function buildLinkCard(agent, { title, url, coverImageUrl }) {
+  const card = {
+    $type: 'app.bsky.embed.external',
+    external: { uri: url, title: title.trim().slice(0, 300), description: '' },
+  };
+  if (!coverImageUrl || typeof agent.uploadBlob !== 'function') return card;
+
+  try {
+    const response = await screenedFetch(coverImageUrl, {
+      init: { signal: AbortSignal.timeout(5000) },
+      maxRedirects: 2,
+    });
+    const type = response.headers.get('content-type')?.split(';')[0];
+    if (!response.ok || !response.body || !/^image\/(?:png|jpeg|webp)$/i.test(type || '')) {
+      await response.body?.cancel();
+      return card;
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > MAX_CARD_IMAGE_BYTES) return card;
+      chunks.push(chunk);
+    }
+    if (size) {
+      const uploaded = await agent.uploadBlob(Buffer.concat(chunks), { encoding: type });
+      if (uploaded.data?.blob) card.external.thumb = uploaded.data.blob;
+    }
+  } catch {
+    // A thumbnail failure can still leave a clickable preview card.
+  }
+  return card;
+}
+
+/** Post an article title and a clickable URL with a separate preview card. */
+export async function postLink(agent, { title, url, coverImageUrl }) {
   const uri = url.trim();
   const text = socialPostText(title, uri, MAX_POST_CHARS);
   const byteEnd = Buffer.byteLength(text);
@@ -194,6 +231,7 @@ export async function postLink(agent, { title, url }) {
     $type: 'app.bsky.feed.post',
     text,
     createdAt: new Date().toISOString(),
+    embed: await buildLinkCard(agent, { title, url: uri, coverImageUrl }),
     facets: [
       {
         index: { byteStart: byteEnd - Buffer.byteLength(uri), byteEnd },
