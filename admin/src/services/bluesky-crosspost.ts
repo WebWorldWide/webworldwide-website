@@ -45,7 +45,7 @@ const SITE_DIR_DEFAULT = '..';
 const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_PER_RUN = 5;
 
-function getMaxAgeMs() {
+export function getMaxAgeMs() {
   const v = Number(process.env.BLUESKY_MAX_AGE_MS);
   return Number.isFinite(v) && v > 0 ? v : DEFAULT_MAX_AGE_MS;
 }
@@ -259,7 +259,7 @@ export function extractExcerpt(markdown, max) {
  * @param {any} d
  * @returns {number | null}
  */
-function parseDate(d) {
+export function parseDate(d) {
   if (!d) return null;
   if (d instanceof Date) {
     const t = d.getTime();

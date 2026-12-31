@@ -159,69 +159,10 @@ export async function defaultCommit(filenames) {
   // Ship ONLY the promoted posts (+ media, which they may reference) — never
   // unrelated saved-but-unpublished edits like a half-finished homepage change.
   const postPaths = filenames.map((f) => `site/content/posts/${f}`);
-  const result = await publishChanges({
+  await publishChanges({
     message: `Publish scheduled post${filenames.length === 1 ? '' : 's'}: ${filenames.join(', ')}`,
     paths: [...postPaths, 'site/public'],
   });
-
-  if (!result.changed || !result.changedPosts.length) return;
-  const [bluesky, mastodon] = await Promise.all([import('./bluesky.js'), import('./mastodon.js')]);
-  const postToBluesky = bluesky.isConfigured();
-  const postToMastodon = mastodon.isConfigured();
-  if (!postToBluesky && !postToMastodon) return;
-
-  // Wait for live pages only when a social account will announce them.
-  const { waitForDeploy } = await import('./deploy-status.js');
-  if (!(await waitForDeploy(result.commitHash))) {
-    console.warn('[scheduler] deploy not confirmed live — skipping cross-posts');
-    return;
-  }
-
-  // Bluesky cross-post — best-effort; mirrors the manual /publish route. Without
-  // it a SCHEDULED post goes live but is never syndicated to Bluesky (the manual
-  // route does crossPostChangedPosts; the scheduler historically did not, and as
-  // a host cron it lacked the BLUESKY_* env anyway). Now that promote-scheduled.sh
-  // runs this INSIDE the cms container, isConfigured() can be true here. Wrapped
-  // so a syndication hiccup NEVER fails the promotion.
-  try {
-    if (postToBluesky) {
-      const { crossPostChangedPosts } = await import('./bluesky-crosspost.js');
-      const report = await crossPostChangedPosts(result.changedPosts);
-      if (report.posted.length > 0) {
-        // Persist the bluesky_uri values written back into front-matter.
-        const { commitAndPush } = await import('../utils/git.js');
-        await commitAndPush(
-          `Update Bluesky URIs (${report.posted.length} post${report.posted.length === 1 ? '' : 's'})`,
-          postPaths,
-        );
-      }
-    }
-  } catch (err) {
-    console.warn(
-      '[scheduler] Bluesky cross-post skipped:',
-      err instanceof Error ? err.message : err,
-    );
-  }
-
-  // Mastodon cross-post — same best-effort contract as Bluesky above.
-  try {
-    if (postToMastodon) {
-      const { crossPostChangedPosts } = await import('./mastodon-crosspost.js');
-      const report = await crossPostChangedPosts(result.changedPosts);
-      if (report.posted.length > 0) {
-        const { commitAndPush } = await import('../utils/git.js');
-        await commitAndPush(
-          `Update Mastodon URIs (${report.posted.length} post${report.posted.length === 1 ? '' : 's'})`,
-          postPaths,
-        );
-      }
-    }
-  } catch (err) {
-    console.warn(
-      '[scheduler] Mastodon cross-post skipped:',
-      err instanceof Error ? err.message : err,
-    );
-  }
 }
 
 // CLI shim: `node admin/src/services/scheduler.js [--dry-run] [--no-commit]`

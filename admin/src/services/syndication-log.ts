@@ -57,6 +57,14 @@ export function hasSyndicated(slug, platform) {
   }
 }
 
+/** Recover a successfully posted link if its follow-up Git push failed. */
+export function getSyndicationUri(slug: string, platform: string): string | null {
+  const row = db()
+    .prepare('SELECT uri FROM syndication_log WHERE slug = ? AND platform = ?')
+    .get(slug, platform) as { uri: string | null } | undefined;
+  return row?.uri ?? null;
+}
+
 // A crashed-mid-post claim (uri still NULL) is re-claimable after this, so a
 // process that died between claim and post doesn't block the slug forever.
 const CLAIM_STALE_MS = 10 * 60 * 1000;

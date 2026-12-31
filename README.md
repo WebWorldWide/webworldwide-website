@@ -161,7 +161,10 @@ export WWWIDE_STATE_DIR=/path/to/runtime-state
 - `scripts/auto-update.sh` performs fast-forward-only updates and rebuilds only
   after a successful pull.
 - `scripts/watchdog.sh` checks and rate-limits recovery of unhealthy services.
-- `scripts/promote-scheduled.sh` publishes posts whose scheduled time arrived.
+- `scripts/promote-scheduled.sh` publishes due posts and checks recent live
+  articles for missing Bluesky and Mastodon cross-posts. Connect the accounts
+  in the CMS under Settings → Syndication. Failed posts and follow-up links
+  are retried on later runs.
 - `scripts/dump-webmentions.sh` publishes approved webmention snapshots.
 - Daily, monthly, and yearly maintenance scripts checkpoint databases, verify
   integrity, and report dependency risk.

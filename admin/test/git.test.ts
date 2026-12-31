@@ -393,3 +393,84 @@ test('scoped publish (scheduler) ships only the given paths', async () => {
     git(originDir, 'show', 'main:site/site.toml'),
   );
 });
+
+test('syndication waits for Pages and retries social posts and their Git links independently', async (t) => {
+  const mastodon = await import('../src/services/mastodon.js');
+  const { setDeployFetch } = await import('../src/services/deploy-status.js');
+  const { syndicatePosts } = await import('../src/services/syndicate-posts.js');
+  const env = {
+    AUTH_DB_PATH: join(tempDir, 'syndication.db'),
+    BLUESKY_HANDLE: '',
+    BLUESKY_APP_PASSWORD: '',
+    MASTODON_INSTANCE: 'mastodon.example',
+    MASTODON_ACCESS_TOKEN: 'fixture-token',
+    MASTODON_MAX_AGE_MS: '86400000',
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
+  const postPath = 'site/content/posts/live-syndication.md';
+  const pendingPath = 'site/content/posts/unpublished-syndication.md';
+  const raw = `---\ntitle: Test\ndate: "${new Date().toISOString()}"\ndraft: false\n---\nPublished body\n`;
+  pushFromSeed('Add a live article', (dir) => writeFileSync(join(dir, postPath), raw));
+  git(containerDir, 'fetch', 'origin', 'main');
+  writeFileSync(join(containerDir, postPath), raw);
+  writeFileSync(join(containerDir, pendingPath), raw);
+  let deployment = 'queued';
+  let attempts = 0;
+  setDeployFetch(
+    async (url) =>
+      new Response(
+        JSON.stringify(
+          String(url).includes('/compare/')
+            ? { status: 'identical' }
+            : {
+                workflow_runs: [
+                  {
+                    path: '.github/workflows/deploy.yml',
+                    status: deployment,
+                    conclusion: 'success',
+                  },
+                ],
+              },
+        ),
+      ),
+  );
+  const permalink = 'https://mastodon.example/@me/42';
+  mastodon.setFetchImpl(async (_url, init) => {
+    assert.match(JSON.parse(init.body).status, /\/blog\/live-syndication\//);
+    assert.doesNotMatch(JSON.parse(init.body).status, /unpublished/);
+    attempts++;
+    return attempts === 1
+      ? new Response('temporary outage', { status: 503 })
+      : new Response(JSON.stringify({ id: '42', url: permalink }));
+  });
+  const hook = join(originDir, 'hooks', 'pre-receive');
+  t.after(() => {
+    mastodon.setFetchImpl(null);
+    setDeployFetch(null);
+    rmSync(hook, { force: true });
+  });
+
+  assert.equal(await syndicatePosts(), 0);
+  assert.equal(attempts, 0);
+  deployment = 'completed';
+  assert.equal(await syndicatePosts(), 1);
+  assert.equal(attempts, 1);
+
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(syndicatePosts(), /kept moving while publishing/);
+  assert.equal(attempts, 2);
+  assert.equal(git(originDir, 'show', `main:${postPath}`), raw);
+
+  rmSync(hook);
+  assert.equal(await syndicatePosts(), 0);
+  assert.equal(attempts, 2, 'retrying the link does not send another status');
+  assert.match(git(originDir, 'show', `main:${postPath}`), /mastodon_uri:.*\/42/);
+  assert.ok(!originTree().includes(pendingPath));
+});

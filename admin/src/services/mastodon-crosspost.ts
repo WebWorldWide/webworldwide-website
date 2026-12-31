@@ -22,17 +22,15 @@ import { readFileSync, existsSync } from 'fs';
 import { parsePost, serializePost } from '../utils/frontmatter.js';
 import { writeFileAtomic } from '../utils/atomicWrite.js';
 import * as mastodon from './mastodon.js';
-import { extractExcerpt, __test as blueskyCrosspost } from './bluesky-crosspost.js';
+import { extractExcerpt, parseDate } from './bluesky-crosspost.js';
 import { logActivity } from './activity.js';
 import { claimSyndication, recordSyndication, releaseSyndication } from './syndication-log.js';
-
-const parseDate = blueskyCrosspost.parseDate;
 
 const SITE_DIR_DEFAULT = '..';
 const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days — see bluesky-crosspost
 const DEFAULT_MAX_PER_RUN = 5;
 
-function getMaxAgeMs() {
+export function getMaxAgeMs() {
   const v = Number(process.env.MASTODON_MAX_AGE_MS || process.env.BLUESKY_MAX_AGE_MS);
   return Number.isFinite(v) && v > 0 ? v : DEFAULT_MAX_AGE_MS;
 }

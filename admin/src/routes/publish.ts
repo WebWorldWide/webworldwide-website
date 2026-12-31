@@ -2,26 +2,12 @@
 /**
  * publish.js — Git publish trigger.
  *
- * Phase 9: after the git push succeeds, cross-post any
- * newly-published / -updated posts to Bluesky. The cross-post hook is
- * wrapped in a try/catch so a BSky outage NEVER fails the user's
- * publish. On success, the resulting `at://` URI is written back to
- * the post's front-matter and a follow-up commit pushes that change.
+ * The scheduled syndication worker handles live posts after deployment.
  */
 
-import { getDeployStatus, waitForDeploy } from '../services/deploy-status.js';
+import { getDeployStatus } from '../services/deploy-status.js';
 import { Router } from 'express';
-import {
-  publishChanges,
-  getGitStatus,
-  commitAndPush,
-  getPublishState,
-  PublishError,
-} from '../utils/git.js';
-import { crossPostChangedPosts } from '../services/bluesky-crosspost.js';
-import { crossPostChangedPosts as mastodonCrossPost } from '../services/mastodon-crosspost.js';
-import * as bluesky from '../services/bluesky.js';
-import * as mastodon from '../services/mastodon.js';
+import { publishChanges, getGitStatus, getPublishState, PublishError } from '../utils/git.js';
 import { logActivity } from '../services/activity.js';
 
 const router = Router();
@@ -142,15 +128,7 @@ router.post('/', async (req, res) => {
         : undefined,
     });
 
-    // Cross-post only once GitHub Pages has the new page (and its cover
-    // image) live — posting immediately produced cards with no image, or a
-    // 404 for a brand-new post. Runs in the background; the editor already
-    // shows deploy progress, and the activity log records the outcome.
-    const syndicate =
-      result.changed && Array.isArray(result.changedPosts) && result.changedPosts.length > 0;
-    if (syndicate && (bluesky.isConfigured() || mastodon.isConfigured())) {
-      void crossPostWhenLive(result);
-    }
+    const syndicate = result.changed && result.changedPosts.length > 0;
     res.json({ ...result, syndication: syndicate ? 'after_deploy' : null });
   } catch (err) {
     // Don't leak git/fs internals (absolute Pi paths, library detail) to
@@ -194,107 +172,5 @@ router.get('/status', async (req, res) => {
     res.status(500).json({ error: 'internal_error' });
   }
 });
-
-/**
- * Wait for the Pages deploy of `result.commitHash`, then cross-post the
- * changed posts to Bluesky / Mastodon (each best-effort, never throws).
- *
- * @param {{ commitHash?: string, changedPosts?: string[] }} result
- */
-async function crossPostWhenLive(result) {
-  const live = result.commitHash ? await waitForDeploy(result.commitHash) : false;
-  if (!live) {
-    console.warn('[publish] deploy not confirmed live — skipping cross-posts this time');
-    logActivity({
-      user: 'system',
-      action: 'syndication.skipped',
-      meta: { reason: 'deploy_not_live', commit: result.commitHash },
-    });
-    return;
-  }
-  let blueskyReport = null;
-  let mastodonReport = null;
-  // Phase 9: Bluesky cross-post hook. Best-effort; logs but never
-  // throws. The publish response still reflects the git outcome —
-  // the cross-post report is folded in as `bluesky` for clients that
-  // care (the admin UI surfaces it in the activity log).
-  if (result.changed && Array.isArray(result.changedPosts) && result.changedPosts.length > 0) {
-    if (!bluesky.isConfigured()) {
-      console.log('[publish] Bluesky cross-post skipped — BLUESKY_* env not set');
-    } else {
-      try {
-        blueskyReport = await crossPostChangedPosts(result.changedPosts);
-        console.log(
-          `[publish] Bluesky: posted=${blueskyReport.posted.length}` +
-            ` skipped=${blueskyReport.skipped.length}` +
-            ` errors=${blueskyReport.errors.length}`,
-        );
-        // If we wrote any bluesky_uri back into front-matter, push a
-        // follow-up commit so the on-disk content stays the source
-        // of truth.
-        if (blueskyReport.posted.length > 0) {
-          const followup = await commitAndPush(
-            `Update Bluesky URIs (${blueskyReport.posted.length} post${blueskyReport.posted.length === 1 ? '' : 's'})`,
-            result.changedPosts.map((f) => `site/content/posts/${f}`),
-          );
-          if (!followup.success) {
-            console.warn('[publish] Bluesky followup commit failed:', followup.message);
-          }
-        }
-      } catch (err) {
-        // Safety net — `crossPostChangedPosts` itself never throws,
-        // but the followup commit / sign-in path could.
-        console.warn('[publish] Bluesky cross-post crashed (continuing):', err.message);
-        logActivity({
-          user: 'system',
-          action: 'bluesky.crosspost_crashed',
-          meta: { error: err.message },
-        });
-      }
-    }
-  }
-
-  // Mastodon cross-post hook — same best-effort contract as Bluesky above,
-  // posting directly to the configured account. Independent of Bridgy Fed.
-  if (result.changed && Array.isArray(result.changedPosts) && result.changedPosts.length > 0) {
-    if (!mastodon.isConfigured()) {
-      console.log('[publish] Mastodon cross-post skipped — MASTODON_* not set');
-    } else {
-      try {
-        mastodonReport = await mastodonCrossPost(result.changedPosts);
-        console.log(
-          `[publish] Mastodon: posted=${mastodonReport.posted.length}` +
-            ` skipped=${mastodonReport.skipped.length}` +
-            ` errors=${mastodonReport.errors.length}`,
-        );
-        if (mastodonReport.posted.length > 0) {
-          const followup = await commitAndPush(
-            `Update Mastodon URIs (${mastodonReport.posted.length} post${mastodonReport.posted.length === 1 ? '' : 's'})`,
-            result.changedPosts.map((f) => `site/content/posts/${f}`),
-          );
-          if (!followup.success) {
-            console.warn('[publish] Mastodon followup commit failed:', followup.message);
-          }
-        }
-      } catch (err) {
-        console.warn('[publish] Mastodon cross-post crashed (continuing):', err.message);
-        logActivity({
-          user: 'system',
-          action: 'mastodon.crosspost_crashed',
-          meta: { error: err.message },
-        });
-      }
-    }
-  }
-
-  logActivity({
-    user: 'system',
-    action: 'syndication.done',
-    meta: {
-      bluesky: blueskyReport && blueskyReport.posted.length,
-      mastodon: mastodonReport && mastodonReport.posted.length,
-    },
-  });
-}
 
 export default router;

@@ -57,5 +57,11 @@ if [ "$(docker inspect -f '{{.State.Running}}' cms 2>/dev/null)" != "true" ]; th
   echo "[$(date -Is)] scheduler: cms container not running — skipping"
   exit 0
 fi
-docker exec -e WWWIDE_OPERATION_LOCK_HELD=1 cms node /app/src/services/scheduler.js "$@"
-echo "[$(date -Is)] scheduler: done"
+status=0
+docker exec -e WWWIDE_OPERATION_LOCK_HELD=1 cms node /app/src/services/scheduler.js "$@" || status=$?
+if [ "$#" -eq 0 ]; then
+  # Retry social posts independently, even if this tick's Git push failed.
+  docker exec -e WWWIDE_OPERATION_LOCK_HELD=1 cms node /app/src/services/syndicate-posts.js || status=$?
+fi
+echo "[$(date -Is)] scheduler: done (status=$status)"
+exit "$status"

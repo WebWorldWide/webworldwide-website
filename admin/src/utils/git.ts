@@ -357,11 +357,24 @@ async function diffTrees(a: string, b: string): Promise<Array<{ status: string; 
  * @param {string} base commit the on-disk site/ was last synced to (HEAD)
  * @param {string[] | null} paths
  */
-async function snapshotDiskTree(base: string, paths: string[] | null): Promise<string> {
+async function snapshotDiskTree(
+  base: string,
+  paths: string[] | null,
+  expectedFiles?: ReadonlyMap<string, string>,
+): Promise<string> {
   return withTempIndex(async (env) => {
     await gitExec(base ? ['read-tree', base] : ['read-tree', '--empty'], { env });
     const spec = paths && paths.length ? paths : [SITE_PATHSPEC];
     await gitExec(['add', '-A', '--', ...spec], { env });
+    for (const [path, expected] of expectedFiles ?? []) {
+      const staged = await gitExec(['show', `:${path}`], { env });
+      if (staged.stdout !== expected) {
+        throw new PublishError(
+          'content_changed',
+          `${path} was edited while publishing its social links.`,
+        );
+      }
+    }
     return out(['write-tree'], { env });
   });
 }
@@ -376,7 +389,20 @@ async function snapshotDiskTree(base: string, paths: string[] | null): Promise<s
 async function computePublishTree(
   origin: string,
   paths: string[] | null,
+  expectedFiles?: ReadonlyMap<string, string>,
+  baseRevision?: string,
 ): Promise<{ oursTree: string; mergedTree: string }> {
+  if (baseRevision) {
+    // A caller with an exact deployed snapshot can apply its scoped changes
+    // even when the host checkout has not yet caught up to that commit.
+    if (!(await isAncestor(baseRevision, origin))) {
+      throw new PublishError(
+        'checkout_diverged',
+        'The deployed revision is no longer on origin/main.',
+      );
+    }
+    return mergePublishTree(baseRevision, origin, paths, expectedFiles);
+  }
   const head = await headSha();
   const lp = await gitExec(['rev-parse', '--verify', '-q', `${LAST_PUBLISH_REF}^{commit}`], {
     allowCodes: [0, 1],
@@ -401,7 +427,16 @@ async function computePublishTree(
   } else if (lastPublish && !head) {
     base = lastPublish;
   }
-  const oursTree = await snapshotDiskTree(base, paths);
+  return mergePublishTree(base, origin, paths, expectedFiles);
+}
+
+async function mergePublishTree(
+  base: string,
+  origin: string,
+  paths: string[] | null,
+  expectedFiles?: ReadonlyMap<string, string>,
+) {
+  const oursTree = await snapshotDiskTree(base, paths, expectedFiles);
   if (base && oursTree === (await treeOf(base)) && (await isAncestor(base, origin))) {
     return { oursTree, mergedTree: await treeOf(origin) };
   }
@@ -519,13 +554,22 @@ async function verifyRemoteMain(git, sha) {
  * @param {string} message
  * @param {{ paths?: string[] | null }} [opts]
  */
-async function publishImpl(message: string, opts: { paths?: string[] | null } = {}) {
+type PublishOptions =
+  | { paths?: string[] | null; expectedFiles?: undefined; baseRevision?: undefined }
+  | { paths: string[]; expectedFiles: ReadonlyMap<string, string>; baseRevision: string };
+
+async function publishImpl(message: string, opts: PublishOptions = {}) {
   const git = getGitInstance();
   const paths = opts.paths && opts.paths.length ? opts.paths : null;
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const origin = await fetchOriginMain(git);
-    const { oursTree, mergedTree } = await computePublishTree(origin, paths);
+    const { oursTree, mergedTree } = await computePublishTree(
+      origin,
+      paths,
+      opts.expectedFiles,
+      opts.baseRevision,
+    );
 
     const changes = await diffTrees(origin, mergedTree);
     if (!changes.length) {
@@ -591,7 +635,7 @@ async function publishImpl(message: string, opts: { paths?: string[] | null } = 
  *
  * @param {{ message?: string, paths?: string[] }} [opts]
  */
-export async function publishChanges(opts: { message?: string; paths?: string[] } = {}) {
+export async function publishChanges(opts: PublishOptions & { message?: string } = {}) {
   const message = opts.message || `Update site content: ${new Date().toISOString()}`;
   return withGitLock(() => publishImpl(message, opts));
 }
@@ -740,6 +784,11 @@ async function logPath(relPath: string, maxCount: number) {
 }
 
 const POSTS_PATH_PREFIX = 'site/content/posts/';
+
+/** The newest main commit fetched by the host or pushed by the CMS. */
+export function getPublishedRevision() {
+  return out(['rev-parse', '--verify', ORIGIN_MAIN_REF]);
+}
 
 /**
  * Commit history for a single post, newest first — the published-versions
