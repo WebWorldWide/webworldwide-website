@@ -19,21 +19,19 @@ fi
 
 echo "Starting system maintenance at $(date)"
 
-# 1. Prune dangling Docker images and build cache.
-# Deliberately NOT `-a` (would delete the images a stopped service needs
-# to come back) and NOT `--volumes` (would delete data volumes of any
-# container that happens to be stopped — this combination deleted the
-# remark42 container + nearly its data in June 2026).
-echo "[1/3] Pruning Docker..."
-docker system prune -f
+# 1. Reclaim older dangling images and build cache while preserving stopped
+# containers and their volumes for later restart or recovery.
+echo "[1/6] Pruning Docker images and build cache older than seven days..."
+docker image prune -f --filter 'until=168h' || echo "Docker image prune failed (continuing)" >&2
+docker builder prune -f --filter 'until=168h' || echo "Docker builder prune failed (continuing)" >&2
 
 # 2. Clean apt package manager cache
-echo "[2/3] Cleaning apt cache..."
+echo "[2/6] Cleaning apt cache..."
 sudo apt-get autoremove -y
 sudo apt-get clean
 
 # 3. Trim system journal logs to last 7 days
-echo "[3/3] Vacuuming journalctl logs..."
+echo "[3/6] Vacuuming journalctl logs..."
 sudo journalctl --vacuum-time=7d
 
 # 4. Promote any scheduled posts whose `publish_at` is past.
@@ -42,7 +40,7 @@ sudo journalctl --vacuum-time=7d
 # pass catches any drift if the 5-min cron was off.
 SCHED_SCRIPT="$SCRIPT_DIR/promote-scheduled.sh"
 if [ -x "$SCHED_SCRIPT" ]; then
-  echo "[4/5] Running scheduled-post promoter..."
+  echo "[4/6] Running scheduled-post promoter..."
   "$SCHED_SCRIPT" || echo "scheduler failed (continuing)"
 fi
 

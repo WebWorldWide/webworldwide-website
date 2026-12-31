@@ -18,7 +18,7 @@ log "starting"
 
 # 1. SQLite online maintenance — a second connection; checkpoint(TRUNCATE)
 #    + optimize are safe while the app is serving. Never fatal.
-if docker inspect -f '{{.State.Status}}' cms 2>/dev/null | grep -q running; then
+if [[ $(docker inspect -f '{{.State.Status}}' cms 2>/dev/null) == running ]]; then
   docker exec cms node -e '
     try {
       const db = require("better-sqlite3")("data/auth.db");
@@ -34,7 +34,7 @@ fi
 
 # 2. Upload staging: multer stages uploads in the OS tmpdir; a crashed
 #    upload can orphan a file. Clear anything older than a day.
-if docker inspect -f '{{.State.Status}}' cms 2>/dev/null | grep -q running; then
+if [[ $(docker inspect -f '{{.State.Status}}' cms 2>/dev/null) == running ]]; then
   docker exec cms sh -c 'find /tmp -maxdepth 1 -name "*.tmp*" -mtime +1 -delete 2>/dev/null' || true
 fi
 

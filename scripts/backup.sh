@@ -2,11 +2,8 @@
 # Web World Wide — Nightly Backup Script
 # Dumps DBs, encrypts secrets, and pushes to a private GitHub repo.
 #
-# Failure posture: each service we stop is guaranteed a restart via the
-# EXIT trap, and a failed step must never silently skip the steps after
-# it (the 2026-06 incident: a bad remark42 copy path aborted the script
-# nightly — the CMS DB was never backed up and remark42 was once left
-# stopped, then reaped by `docker system prune`).
+# Restart any service stopped for backup, and only publish a snapshot when
+# the CMS database has been captured and verified.
 
 set -euo pipefail
 
@@ -40,13 +37,17 @@ cd "$APP_DIR/docker"
 
 # Whatever happens below, never leave a service stopped.
 STOPPED_SERVICES=""
-restart_stopped() {
+CMS_TEMP=""
+cleanup() {
     if [ -n "$STOPPED_SERVICES" ]; then
         # shellcheck disable=SC2086 # intentional word-splitting of service names
         docker compose start $STOPPED_SERVICES || true
     fi
+    if [ -n "$CMS_TEMP" ]; then
+        rm -f -- "$CMS_TEMP"
+    fi
 }
-trap restart_stopped EXIT
+trap cleanup EXIT
 
 # 1. Backup Umami PostgreSQL.
 # --clean --if-exists prepends DROP statements so the dump restores cleanly
@@ -66,7 +67,7 @@ gzip -f "$BACKUP_REPO_DIR/umami_backup.sql"
 # created lazily, so on a fresh container the file may not exist yet —
 # a missing store must warn and continue, never abort the script
 # (the 2026-06 incident, second verse).
-if docker ps -a --format '{{.Names}}' | grep -qx 'remark42'; then
+if docker ps -a --format '{{.Names}}' | grep -x 'remark42' >/dev/null; then
     echo "Backing up Remark42..."
     docker compose stop remark42
     STOPPED_SERVICES="$STOPPED_SERVICES remark42"
@@ -83,33 +84,64 @@ else
     echo "WARNING: remark42 container not found — skipping its backup."
 fi
 
-# 4. Backup CMS SQLite DB (same brief-stop + docker cp pattern; same
-# warn-don't-abort posture so the .env backup + push always run).
-#
-# CRITICAL: auth.db runs in WAL mode. Recent writes (comment moderation,
-# webmentions, media, post snapshots, activity) live in `auth.db-wal`
-# until a checkpoint folds them into auth.db — and a *stopped* container
-# never checkpoints. Copying auth.db alone silently loses everything
-# since the last checkpoint. So copy the WAL sidecars too; SQLite replays
-# them when the DB is reopened. The container is stopped here, so the
-# three files are a consistent, race-free snapshot.
-#
-# The `|| rm -f` on each sidecar matters for correctness: if a future run
-# finds the DB already checkpointed (no -wal in the container), we must
-# DELETE any stale -wal/-shm left in the backup repo — applying an old
-# WAL to a newer DB would corrupt the restore.
-echo "Backing up CMS Auth DB (incl. WAL sidecars)..."
-docker compose stop cms
-STOPPED_SERVICES="$STOPPED_SERVICES cms"
-if ! docker cp cms:/app/data/auth.db "$BACKUP_REPO_DIR/cms_auth_backup.db" 2>/dev/null; then
-    echo "WARNING: could not copy cms auth.db — skipping its backup."
+# 4. SQLite's online backup API includes committed WAL changes in a standalone
+# database. Verify it in the container before streaming it to a private file.
+echo "Backing up CMS Auth DB online..."
+CMS_TEMP=$(mktemp "$BACKUP_REPO_DIR/.cms-auth.XXXXXX")
+if ! docker compose exec -T cms node - > "$CMS_TEMP" <<'NODE'
+const Database = require('better-sqlite3');
+const { createReadStream, mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { pipeline } = require('node:stream/promises');
+
+async function backup() {
+  const directory = mkdtempSync(join(tmpdir(), 'cms-backup-'));
+  const snapshot = join(directory, 'auth.db');
+  try {
+    const source = new Database(process.env.AUTH_DB_PATH || '/app/data/auth.db', {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      await source.backup(snapshot);
+    } finally {
+      source.close();
+    }
+
+    const copy = new Database(snapshot, { fileMustExist: true });
+    try {
+      if (copy.pragma('journal_mode = DELETE', { simple: true }) !== 'delete' ||
+          copy.pragma('quick_check', { simple: true }) !== 'ok') {
+        throw new Error('SQLite snapshot verification failed');
+      }
+    } finally {
+      copy.close();
+    }
+    await pipeline(createReadStream(snapshot), process.stdout);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+backup().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+then
+    echo "ERROR: CMS database backup failed; keeping the previous snapshot." >&2
+    exit 1
 fi
-docker cp cms:/app/data/auth.db-wal "$BACKUP_REPO_DIR/cms_auth_backup.db-wal" 2>/dev/null \
-    || rm -f "$BACKUP_REPO_DIR/cms_auth_backup.db-wal"
-docker cp cms:/app/data/auth.db-shm "$BACKUP_REPO_DIR/cms_auth_backup.db-shm" 2>/dev/null \
-    || rm -f "$BACKUP_REPO_DIR/cms_auth_backup.db-shm"
-docker compose start cms
-STOPPED_SERVICES="${STOPPED_SERVICES// cms/}"
+if [ ! -s "$CMS_TEMP" ]; then
+    echo "ERROR: CMS database backup was empty; keeping the previous snapshot." >&2
+    exit 1
+fi
+mv -- "$CMS_TEMP" "$BACKUP_REPO_DIR/cms_auth_backup.db"
+CMS_TEMP=""
+# Remove sidecars left by older versions. Applying a foreign WAL can corrupt
+# a restored database.
+rm -f -- "$BACKUP_REPO_DIR/cms_auth_backup.db-wal" "$BACKUP_REPO_DIR/cms_auth_backup.db-shm"
 
 # 5. Backup Secrets (.env) using Age encryption
 # Note: You should have an age keypair. Public key is in the backup repo, private key is kept safe elsewhere.

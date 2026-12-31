@@ -71,7 +71,7 @@ else
     echo ">> No remark42_var/ in backup — skipping comments restore."
 fi
 
-# 3. Restore CMS (auth.db + its WAL sidecars — see backup.sh for why).
+# 3. Restore CMS. Older snapshots may include WAL sidecars alongside auth.db.
 if [ -f "$BACKUP_REPO_DIR/cms_auth_backup.db" ]; then
     echo ">> Restoring CMS Auth Database (incl. WAL sidecars)..."
     CMS_DATA="$(docker volume inspect -f '{{.Mountpoint}}' web-world-wide_cms_data)"

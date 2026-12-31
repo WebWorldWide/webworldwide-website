@@ -3,8 +3,8 @@
 # maintenance-monthly.sh — deeper upkeep that's too heavy for daily.
 #
 #   1. VACUUM the CMS auth.db (reclaim free pages + defragment). VACUUM
-#      needs exclusive access, so we briefly stop cms — same safe pattern
-#      the nightly backup uses — and ALWAYS restart it via the trap.
+#      needs exclusive access, so we briefly stop cms and restart it via the
+#      trap if the maintenance exits early.
 #   2. apt autoremove (kernels/orphans accumulate over a month).
 #
 # Safe to run by hand. Idempotent. No args.
@@ -21,7 +21,7 @@ cd "$DOCKER_DIR" || { log "no docker dir at $DOCKER_DIR"; exit 1; }
 # VACUUM stops the CMS, so wait for other stateful operations to finish.
 # shellcheck source=scripts/_operation-lock.sh
 . "$SCRIPT_DIR/_operation-lock.sh"
-acquire_wwwide_operation_lock "$APP_DIR" wait 300
+acquire_wwwide_operation_lock "$APP_DIR" wait 300 || exit 1
 
 # Whatever happens, never leave cms stopped.
 CMS_STOPPED=0
@@ -32,7 +32,7 @@ restart_cms() {
 }
 trap restart_cms EXIT
 
-if docker inspect -f '{{.State.Status}}' cms 2>/dev/null | grep -q running; then
+if [[ $(docker inspect -f '{{.State.Status}}' cms 2>/dev/null) == running ]]; then
   log "VACUUMing CMS auth.db (brief cms stop)…"
   docker compose stop cms >/dev/null 2>&1 && CMS_STOPPED=1
   # Run VACUUM with a one-shot container sharing the cms image + volume so

@@ -24,7 +24,7 @@ alert() {
 log "starting"
 
 # 1. DB integrity.
-if docker inspect -f '{{.State.Status}}' cms 2>/dev/null | grep -q running; then
+if [[ $(docker inspect -f '{{.State.Status}}' cms 2>/dev/null) == running ]]; then
   result=$(docker exec cms node -e '
     try { const db=require("better-sqlite3")("data/auth.db");
       const r=db.pragma("integrity_check", {simple:true}); db.close();

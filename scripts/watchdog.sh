@@ -105,7 +105,7 @@ done
 # serving. (/api/* is behind the session gate and would 401 here.)
 if ! curl -fsS -m 8 -H 'Host: admin.webworldwide.online' http://127.0.0.1/auth/status >/dev/null 2>&1; then
   # Re-check raw cms in case it's only Caddy that's wedged.
-  if docker inspect -f '{{.State.Status}}' cms 2>/dev/null | grep -q running; then
+  if [[ $(docker inspect -f '{{.State.Status}}' cms 2>/dev/null) == running ]]; then
     restart_service caddy "admin endpoint unreachable but cms is up"
   else
     restart_service cms "admin endpoint unreachable"

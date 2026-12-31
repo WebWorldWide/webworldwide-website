@@ -287,7 +287,7 @@ validate_gh_token() {
   local headers
   headers=$(curl -sI -H "Authorization: token $GH_TOKEN" \
     https://api.github.com/user 2>/dev/null || true)
-  if ! echo "$headers" | head -n1 | grep -q "200"; then
+  if ! grep -q '200' <<< "${headers%%$'\n'*}"; then
     warn "GitHub token rejected by api.github.com — falling back to local-only backups"
     SKIP_BACKUPS_REPO=1
     return 0
@@ -522,7 +522,7 @@ healthcheck_loop() {
 check_health() {
   local domain_admin="$1"
   # 1. No container in 'unhealthy' state and no container with >2 restarts.
-  if docker ps --format '{{.Names}} {{.Status}}' | grep -q 'unhealthy'; then
+  if docker ps --format '{{.Names}} {{.Status}}' | grep 'unhealthy' >/dev/null; then
     return 1
   fi
   # 2. CMS reachable via Caddy on host port 80 with proper Host header.
@@ -531,7 +531,7 @@ check_health() {
     return 1
   fi
   # 3. Cloudflared registered with Cloudflare edge.
-  if ! docker logs --tail 200 cloudflared 2>&1 | grep -q 'Registered tunnel connection'; then
+  if ! docker logs --tail 200 cloudflared 2>&1 | grep 'Registered tunnel connection' >/dev/null; then
     return 1
   fi
   return 0
@@ -602,7 +602,7 @@ harden() {
   # leaves every boot degraded. Keep the tools available for future USB/NVMe
   # diagnostics, but disable the daemon when there is nothing it can monitor.
   if command -v smartctl >/dev/null 2>&1 \
-    && ! smartctl --scan-open 2>/dev/null | grep -q .; then
+    && ! smartctl --scan-open 2>/dev/null | grep . >/dev/null; then
     systemctl disable --now smartmontools.service >/dev/null 2>&1 || true
     systemctl reset-failed smartmontools.service >/dev/null 2>&1 || true
   fi
