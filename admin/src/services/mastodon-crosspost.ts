@@ -12,8 +12,7 @@
  * Best-effort: a failed call is logged and the post is left without a
  * `mastodon_uri` so the next publish retries. Never throws.
  *
- * Shares `extractExcerpt` + `parseDate` with bluesky-crosspost so the two
- * syndication paths derive identical excerpts/age-gates from the same post.
+ * Shares date parsing with the Bluesky cross-poster.
  */
 
 import { join } from 'path';
@@ -22,7 +21,7 @@ import { readFileSync, existsSync } from 'fs';
 import { parsePost, serializePost } from '../utils/frontmatter.js';
 import { writeFileAtomic } from '../utils/atomicWrite.js';
 import * as mastodon from './mastodon.js';
-import { extractExcerpt, parseDate } from './bluesky-crosspost.js';
+import { parseDate } from './bluesky-crosspost.js';
 import { logActivity } from './activity.js';
 import { claimSyndication, recordSyndication, releaseSyndication } from './syndication-log.js';
 
@@ -110,16 +109,9 @@ export async function crossPostChangedPosts(
     // /<slug>/ only 302s via a redirect stub with no og tags. See bluesky-crosspost.
     const url = `${baseUrl.replace(/\/+$/, '')}/blog/${slug}/`;
     const title = String(data.title || slug);
-    // Prefer the authored hook line (data.excerpt) over the long body extract —
-    // a Mastodon post should be title + hook + the link card, not the whole intro.
-    const excerpt = String(
-      data.excerpt || data.description || extractExcerpt(parsed.content || '', 200),
-    );
-
     try {
       const result = await mastodon.postStatus({
         title,
-        excerpt,
         url,
         idempotencyKey: `wwwide:${slug}`,
       });

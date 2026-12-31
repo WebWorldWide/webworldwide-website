@@ -3,11 +3,9 @@
  * bluesky.test.js — Phase 9 AT Protocol / Bluesky cross-post.
  *
  * Coverage:
- *   - composeThread fits short title+excerpt into a single post
- *   - composeThread chains long excerpts into a numbered thread
  *   - webUrlToAtUri / atUriToWebUrl / parseAtUri roundtrip
  *   - signIn surfaces a useful error when env is unset
- *   - postThread sends the right BskyAgent payload (mocked agent)
+ *   - postLink sends a title and a clickable URL
  *   - replyToPost chains on reply.root / reply.parent
  *   - crossPostChangedPosts skips drafts, already-posted, too-old,
  *     and respects the rate cap
@@ -117,48 +115,6 @@ after(async () => {
   }
 });
 
-// ── composeThread (pure) ─────────────────────────────────────────────
-
-test('composeThread fits short title+excerpt into a single post', () => {
-  const posts = bluesky.composeThread({
-    title: 'Hello, World',
-    excerpt: 'A short excerpt that should fit just fine.',
-    url: 'https://webworldwide.online/hello-world/',
-  });
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].isRoot, true);
-  assert.ok(posts[0].text.includes('Hello, World'));
-  assert.ok(posts[0].text.includes('https://webworldwide.online/hello-world/'));
-  assert.ok(posts[0].text.length <= 300);
-});
-
-test('composeThread always returns a SINGLE post — never threads', () => {
-  // A long excerpt must NOT fan out into reply posts; it gets trimmed to fit.
-  const longExcerpt = 'word '.repeat(180).trim(); // ~900 chars
-  const posts = bluesky.composeThread({
-    title: 'Long Post',
-    excerpt: longExcerpt,
-    url: 'https://webworldwide.online/long/',
-  });
-  assert.equal(posts.length, 1, 'single post, no thread');
-  assert.equal(posts[0].isRoot, true);
-  assert.ok(posts[0].text.length <= 300, `post over 300 chars: ${posts[0].text.length}`);
-  assert.ok(posts[0].text.startsWith('Long Post'), 'keeps the title');
-  assert.ok(posts[0].text.includes('https://webworldwide.online/long/'), 'keeps the URL');
-});
-
-test('composeThread keeps a boundary excerpt within the limit, single post', () => {
-  const excerpt = 'a'.repeat(295);
-  const posts = bluesky.composeThread({
-    title: 'Edge',
-    excerpt,
-    url: 'https://x.example/e/',
-  });
-  assert.equal(posts.length, 1);
-  assert.ok(posts[0].text.length <= 300, `over 300: ${posts[0].text.length}`);
-  assert.ok(posts[0].text.includes('https://x.example/e/'), 'keeps the URL');
-});
-
 // ── AT URI / web URL ─────────────────────────────────────────────────
 
 test('webUrlToAtUri parses a bsky.app post URL', () => {
@@ -213,35 +169,33 @@ test('signIn surfaces the agent login error verbatim', async () => {
   bluesky.setAgentFactory(null);
 });
 
-// ── postThread + replyToPost (mocked agent) ─────────────────────────
-
-test('postThread sends a single record for short input', async () => {
+test('postLink sends only the article title and a clickable URL', async () => {
   const agent = makeMockAgent();
-  const result = await bluesky.postThread(agent, {
-    title: 'Hi',
-    excerpt: 'short',
-    url: 'https://webworldwide.online/hi/',
-  });
+  const url = 'https://webworldwide.online/hi/';
+  const result = await bluesky.postLink(agent, { title: 'Café ☕', url });
   assert.equal(agent.posted.length, 1);
-  assert.equal(agent.posted[0].$type, 'app.bsky.feed.post');
-  assert.ok(agent.posted[0].embed, 'expected link card embed');
-  assert.equal(agent.posted[0].embed.external.uri, 'https://webworldwide.online/hi/');
-  assert.ok(result.rootUri.startsWith('at://'));
-  assert.ok(result.rootCid);
+  const record = agent.posted[0];
+  assert.equal(record.$type, 'app.bsky.feed.post');
+  assert.equal(record.text, `Blog Post: Café ☕\n${url}`);
+  assert.equal(record.embed, undefined);
+  const [facet] = record.facets;
+  assert.equal(facet.features[0].uri, url);
+  assert.equal(facet.features[0].$type, 'app.bsky.richtext.facet#link');
+  assert.equal(
+    Buffer.from(record.text).subarray(facet.index.byteStart, facet.index.byteEnd).toString(),
+    url,
+  );
+  assert.ok(result.uri.startsWith('at://'));
 });
 
-test('postThread posts a SINGLE post (no continuation) even for a long excerpt', async () => {
+test('postLink shortens a long title and keeps the full link', async () => {
   const agent = makeMockAgent();
-  const longExcerpt = 'word '.repeat(180).trim();
-  const result = await bluesky.postThread(agent, {
-    title: 'Long',
-    excerpt: longExcerpt,
-    url: 'https://webworldwide.online/long/',
-  });
-  assert.equal(agent.posted.length, 1, 'exactly one post — no thread');
-  assert.equal(agent.posted[0].reply, undefined, 'no reply ref on a single post');
-  assert.ok(result.rootUri.startsWith('at://'));
-  assert.equal(result.partial, false);
+  const url = 'https://webworldwide.online/long/';
+  await bluesky.postLink(agent, { title: 'a'.repeat(310), url });
+  const record = agent.posted[0];
+  assert.equal(agent.posted.length, 1);
+  assert.ok(record.text.length <= 300);
+  assert.ok(record.text.endsWith(`…\n${url}`));
 });
 
 test('replyToPost posts a reply chained on parent + root', async () => {
@@ -337,6 +291,7 @@ test('crossPostChangedPosts writes bluesky_uri back to front-matter', async () =
 
   writePost('fresh.md', {
     title: 'Fresh',
+    excerpt: 'Do not include this excerpt on Bluesky.',
     draft: false,
     slug: 'fresh',
     date: new Date().toISOString(),
@@ -346,6 +301,10 @@ test('crossPostChangedPosts writes bluesky_uri back to front-matter', async () =
   assert.equal(report.posted.length, 1);
   assert.equal(report.posted[0].filename, 'fresh.md');
   assert.ok(report.posted[0].uri.startsWith('at://'));
+  assert.equal(
+    mockAgent.posted[0].text,
+    'Blog Post: Fresh\nhttps://webworldwide.online/blog/fresh/',
+  );
 
   // File on disk now carries the URI.
   const updated = readFileSync(join(postsDir, 'fresh.md'), 'utf-8');
@@ -401,30 +360,4 @@ test('crossPostChangedPosts surfaces signIn failure as per-file error', async ()
   assert.ok(report.errors.length >= 1);
   assert.match(report.errors[0].error, /signin_failed/);
   bluesky.setAgentFactory(null);
-});
-
-// ── extractExcerpt (pure) ────────────────────────────────────────────
-
-test('extractExcerpt strips code fences, headings, and links', () => {
-  const md = `# Heading
-
-Some intro **bold** with a [link](https://x) inside.
-
-\`\`\`js
-const ignored = 1;
-\`\`\`
-
-More body.`;
-  const out = crosspost.extractExcerpt(md, 200);
-  assert.doesNotMatch(out, /^#/);
-  assert.doesNotMatch(out, /```/);
-  assert.doesNotMatch(out, /\[link\]/);
-  assert.match(out, /Some intro bold with a link inside/);
-});
-
-test('extractExcerpt truncates with ellipsis on word boundary', () => {
-  const md = 'word '.repeat(80);
-  const out = crosspost.extractExcerpt(md, 60);
-  assert.ok(out.length <= 60);
-  assert.match(out, /…$/);
 });

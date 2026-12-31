@@ -11,7 +11,7 @@
  *   - Skip posts whose `date` is more than `MAX_AGE_MS` in the past
  *     so re-publishing a years-old post doesn't spray a stale link
  *     into Bluesky.
- *   - Compose + post the thread.
+ *   - Post the title and link.
  *   - Write the resulting `bluesky_uri` back into the post's
  *     front-matter.
  *
@@ -53,22 +53,6 @@ export function getMaxAgeMs() {
 function getMaxPerRun() {
   const v = Number(process.env.BLUESKY_MAX_PER_RUN);
   return Number.isFinite(v) && v > 0 ? v : DEFAULT_MAX_PER_RUN;
-}
-
-/**
- * First image URL referenced in markdown/HTML body content — used as the link
- * card thumbnail when a post has no explicit `cover`. Returns '' if none.
- *
- * @param {string} content
- * @returns {string}
- */
-export function firstImage(content) {
-  const s = String(content || '');
-  const md = s.match(/!\[[^\]]*\]\(\s*([^)\s]+)/);
-  if (md && md[1]) return md[1];
-  const html = s.match(/<img[^>]+\bsrc\s*=\s*["']([^"']+)["']/i);
-  if (html && html[1]) return html[1];
-  return '';
 }
 
 /**
@@ -167,47 +151,22 @@ export async function crossPostChangedPosts(
     // sharing it yields a blank link-preview card — use the canonical URL.
     const url = `${baseUrl.replace(/\/+$/, '')}/blog/${slug}/`;
     const title = String(data.title || slug);
-    // Prefer the authored hook line (data.excerpt); fall back to description,
-    // then a SHORT body extract. This is a social teaser, not the whole post.
-    const excerpt = String(
-      data.excerpt || data.description || extractExcerpt(parsed.content || '', 200),
-    );
-    // Link-card image: the authored `cover`, else the first image in the body
-    // (matches the site's og:image). Bluesky needs a thumb URL to upload — without
-    // this the card renders image-less.
-    const coverStr =
-      (data.cover !== null && data.cover !== undefined ? String(data.cover) : '') ||
-      firstImage(parsed.content || '');
-    const coverImageUrl = coverStr
-      ? coverStr.startsWith('http')
-        ? coverStr
-        : `${baseUrl.replace(/\/+$/, '')}${coverStr.startsWith('/') ? '' : '/'}${coverStr}`
-      : null;
-
     try {
-      const result = await bluesky.postThread(agent, {
-        title,
-        excerpt,
-        url,
-        coverImageUrl,
-      });
-      // Record the durable marker BEFORE the front-matter write — if the file
-      // write below fails, this still prevents a duplicate re-post next time.
-      recordSyndication(slug, 'bluesky', result.rootUri);
-      // Persist the URI back to the post's front-matter so this row
-      // is now idempotent.
-      data.bluesky_uri = result.rootUri;
+      const result = await bluesky.postLink(agent, { title, url });
+      // Save the URI before writing front-matter so a retry can reuse the post.
+      recordSyndication(slug, 'bluesky', result.uri);
+      data.bluesky_uri = result.uri;
       const serialized = serializePost(data, parsed.content || '');
       // Atomic + durable: this rewrites the published source-of-truth post.
       // A torn write here would corrupt the post; a lost write would re-post
       // a duplicate thread on the next run.
       writeFileAtomic(fullPath, serialized);
-      report.posted.push({ filename, uri: result.rootUri });
+      report.posted.push({ filename, uri: result.uri });
       logActivity({
         user: 'system',
         action: 'bluesky.crosspost',
         target: slug,
-        meta: { uri: result.rootUri, url },
+        meta: { uri: result.uri, url },
       });
       posted++;
     } catch (err) {
@@ -223,32 +182,6 @@ export async function crossPostChangedPosts(
   }
 
   return report;
-}
-
-/**
- * Best-effort excerpt extractor for posts that don't define a
- * `description` front-matter field. Strips fenced code, headings,
- * markdown links, then trims to `max` chars on a word boundary.
- *
- * @param {string} markdown
- * @param {number} max
- * @returns {string}
- */
-export function extractExcerpt(markdown, max) {
-  let s = String(markdown || '');
-  // Drop fenced code blocks before extracting prose.
-  s = s.replace(/```[\s\S]*?```/g, '');
-  // Drop ATX headings (so excerpts don't lead with "# Title").
-  s = s.replace(/^#{1,6}\s+.*$/gm, '');
-  // Collapse links to their text: [foo](https://x) → foo
-  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-  // Strip emphasis markers, but leave the words.
-  s = s.replace(/[*_~`]/g, '');
-  // Normalise whitespace.
-  s = s.replace(/\s+/g, ' ').trim();
-  if (s.length <= max) return s;
-  const cut = s.lastIndexOf(' ', max - 1);
-  return (cut > max * 0.5 ? s.slice(0, cut) : s.slice(0, max - 1)).trim() + '…';
 }
 
 /**
@@ -279,7 +212,6 @@ export const __test = {
   getMaxAgeMs,
   getMaxPerRun,
   parseDate,
-  extractExcerpt,
 };
 
-export default { crossPostChangedPosts, extractExcerpt };
+export default { crossPostChangedPosts };

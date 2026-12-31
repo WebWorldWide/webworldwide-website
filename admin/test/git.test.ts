@@ -443,8 +443,10 @@ test('syndication waits for Pages and retries social posts and their Git links i
   );
   const permalink = 'https://mastodon.example/@me/42';
   mastodon.setFetchImpl(async (_url, init) => {
-    assert.match(JSON.parse(init.body).status, /\/blog\/live-syndication\//);
-    assert.doesNotMatch(JSON.parse(init.body).status, /unpublished/);
+    assert.equal(
+      JSON.parse(init.body).status,
+      'Blog Post: Test\nhttps://webworldwide.online/blog/live-syndication/',
+    );
     attempts++;
     return attempts === 1
       ? new Response('temporary outage', { status: 503 })

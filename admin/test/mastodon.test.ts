@@ -3,7 +3,7 @@
  * mastodon.test.js — direct Mastodon cross-post service.
  *
  * Coverage:
- *   - composeStatus fits title+excerpt+url, truncates a long excerpt
+ *   - composeStatus includes the title and URL and preserves the link when truncating
  *   - isConfigured reflects env config
  *   - postStatus sends the right payload + returns the permalink (mocked fetch)
  *   - postStatus throws on a non-2xx
@@ -42,20 +42,19 @@ after(() => {
   delete process.env.MASTODON_ACCESS_TOKEN;
 });
 
-test('composeStatus fits short title + excerpt + url', () => {
+test('composeStatus includes only the title and URL', () => {
   if (skip) return;
   const s = mastodon.composeStatus({
     title: 'Hello',
-    excerpt: 'A short post.',
     url: 'https://x.test/p/',
   });
-  assert.equal(s, 'Hello\n\nA short post.\n\nhttps://x.test/p/');
+  assert.equal(s, 'Blog Post: Hello\nhttps://x.test/p/');
 });
 
-test('composeStatus truncates a long excerpt and still appends the url', () => {
+test('composeStatus truncates a long title and still appends the URL', () => {
   if (skip) return;
   const url = 'https://x.test/p/';
-  const s = mastodon.composeStatus({ title: 'T', excerpt: 'word '.repeat(300), url });
+  const s = mastodon.composeStatus({ title: 'word '.repeat(300), url });
   assert.ok(s.length <= 500, `len ${s.length} should be <= 500`);
   assert.ok(s.endsWith(url), 'ends with the url');
   assert.ok(s.includes('…'), 'has an ellipsis');
@@ -93,7 +92,6 @@ test('postStatus sends the right payload + returns the permalink', async () => {
   });
   const r = await mastodon.postStatus({
     title: 'Hi',
-    excerpt: 'Body',
     url: 'https://x.test/p/',
     idempotencyKey: 'k1',
   });
@@ -106,7 +104,7 @@ test('postStatus sends the right payload + returns the permalink', async () => {
   assert.equal(captured.init.headers['Idempotency-Key'], 'k1');
   const body = JSON.parse(captured.init.body);
   assert.equal(body.visibility, 'public');
-  assert.ok(body.status.includes('Hi'));
+  assert.equal(body.status, 'Blog Post: Hi\nhttps://x.test/p/');
 });
 
 test('postStatus throws on a non-2xx', async () => {

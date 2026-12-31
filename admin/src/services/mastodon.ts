@@ -22,11 +22,9 @@
 
 import { screenedFetch } from '../utils/ssrf.js';
 import { getSecret } from './app-secrets.js';
+import { socialPostText } from './social-post-text.js';
 
-// Mastodon's default status limit is 500 chars; leave headroom for the
-// trailing link + the two newlines so a long excerpt never trips a reject.
 const MAX_STATUS_CHARS = 500;
-const LINK_RESERVE = 30;
 
 // The instance URL is admin-configurable, so route it through the SSRF guard:
 // an instance of `http://cms:3000` or `http://169.254.169.254` must not turn
@@ -102,45 +100,15 @@ export async function verifyCredentials() {
   };
 }
 
-/**
- * Word-boundary truncation with an ellipsis.
- * @param {string} s
- * @param {number} max
- * @returns {string}
- */
-function truncate(s, max) {
-  s = String(s || '');
-  if (s.length <= max) return s;
-  if (max <= 1) return s.slice(0, Math.max(0, max));
-  const cut = s.lastIndexOf(' ', max - 1);
-  return (cut > max * 0.5 ? s.slice(0, cut) : s.slice(0, max - 1)).trim() + '…';
-}
-
-/**
- * Compose a single status from a post: title, a blank line, the excerpt,
- * then the canonical URL. Trimmed to fit Mastodon's character budget.
- *
- * @param {{ title: string, excerpt?: string, url: string }} input
- * @returns {string}
- */
-export function composeStatus({ title, excerpt, url }) {
-  const t = String(title || '').trim();
-  const x = String(excerpt || '').trim();
-  const budget = MAX_STATUS_CHARS - LINK_RESERVE - (url ? String(url).length : 0);
-  let body = t;
-  if (x) {
-    const full = `${t}\n\n${x}`;
-    body =
-      full.length <= budget ? full : `${t}\n\n${truncate(x, Math.max(1, budget - t.length - 2))}`;
-  }
-  if (body.length > budget) body = truncate(body, budget);
-  return url ? `${body}\n\n${url}` : body;
+/** Compose the article title and canonical URL within Mastodon's status limit. */
+export function composeStatus({ title, url }: { title: string; url: string }) {
+  return socialPostText(title, url, MAX_STATUS_CHARS);
 }
 
 /**
  * Post a status. Returns the new status's id + permalink. Throws on failure.
  *
- * @param {{ title: string, excerpt?: string, url: string, idempotencyKey?: string }} input
+ * @param {{ title: string, url: string, idempotencyKey?: string }} input
  * @returns {Promise<{ id: string, url: string, uri: string }>}
  */
 export async function postStatus(input) {
@@ -172,7 +140,7 @@ export async function postStatus(input) {
   };
 }
 
-export const __test = { setFetchImpl, composeStatus, truncate };
+export const __test = { setFetchImpl, composeStatus };
 
 export default {
   getMastodonConfig,

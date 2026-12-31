@@ -1095,18 +1095,9 @@ mirrored back to the Bluesky thread so the conversation stays linked.
 
 ## Phase 9 — AT Protocol / Bluesky cross-post + thread embed
 
-Every time you hit **Publish** in the CMS, the admin now:
-
-1. Commits + pushes the post(s) as before.
-2. For each post that is newly published / updated and doesn't already
-   have a `bluesky_uri` in its front-matter, composes a Bluesky thread
-   (title + excerpt + link card) and posts it as the site account.
-3. Writes the resulting `at://` URI back to the post's front-matter
-   and pushes a follow-up commit (`Update Bluesky URIs (N posts)`).
-4. The post page now renders the official Bluesky embed (click-to-load
-   placeholder, same pattern as the embed-\* shortcodes) so replies
-   show up natively below the post — the conversation lives on
-   Bluesky, not in our DB.
+The syndication job shares recent articles after the GitHub Pages
+deployment succeeds. Its follow-up commit saves the Bluesky and Mastodon
+links in each article's front-matter.
 
 ### Setup
 
@@ -1121,46 +1112,30 @@ Every time you hit **Publish** in the CMS, the admin now:
    BLUESKY_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
    ```
 
-3. Restart the admin container. The cross-post hook will fire on the
-   next publish; check the activity log (`/admin/#/activity`) for
-   `bluesky.crosspost` entries.
+3. Restart the admin container if credentials were set in the environment.
+   Check the activity log (`/admin/#/activity`) for `bluesky.crosspost` entries.
 
 ### Idempotency model
 
-| Condition                                                         | Behaviour                                                                                     |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `BLUESKY_HANDLE` / `BLUESKY_APP_PASSWORD` unset                   | Skipped (no error). Hook logs `not_configured`.                                               |
-| Post has `draft: true`                                            | Skipped.                                                                                      |
-| Post already has `bluesky_uri` in front-matter                    | Skipped (`already_posted`). Edits do NOT re-post.                                             |
-| `date` is more than `BLUESKY_MAX_AGE_MS` (default 1h) in the past | Skipped (`too_old`). Stops content-only edits of historical posts from spamming the timeline. |
-| More than `BLUESKY_MAX_PER_RUN` (default 5) posts in one publish  | Excess skipped (`rate_limit`). Caps the blast radius of an accidental bulk-republish.         |
+| Condition                                                              | Behaviour                                                                                     |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `BLUESKY_HANDLE` / `BLUESKY_APP_PASSWORD` unset                        | Skipped (no error). Hook logs `not_configured`.                                               |
+| Post has `draft: true`                                                 | Skipped.                                                                                      |
+| Post already has `bluesky_uri` in front-matter                         | Skipped (`already_posted`). Edits do NOT re-post.                                             |
+| `date` is more than `BLUESKY_MAX_AGE_MS` (default 30 days) in the past | Skipped (`too_old`). Stops content-only edits of historical posts from spamming the timeline. |
+| More than `BLUESKY_MAX_PER_RUN` (default 5) posts in one publish       | Excess skipped (`rate_limit`). Caps the blast radius of an accidental bulk-republish.         |
 
-The "substantial edit" question: we deliberately **don't** re-post on
-edits at all. Once `bluesky_uri` is set, the post is permanently
-linked to a single Bluesky thread. If you want a re-post (e.g. major
-rewrite), delete the `bluesky_uri` front-matter line and republish —
-the hook treats it as a fresh post. The previous BSky thread is left
-in place; you can delete it manually if desired.
+The syndication log and front-matter links keep later edits from
+reposting an article.
 
-### Thread composition
+### Cross-post text
 
-The cross-post text is:
+Bluesky and Mastodon use the same two-line format:
 
 ```text
-<title>
-
-<excerpt — from front-matter `description`, else auto-extracted from
-the post body, stripped of headings / code / link syntax>
-
-<post URL>
+Blog Post: <title>
+<canonical post URL>
 ```
-
-An `app.bsky.embed.external` link card carries the title + excerpt +
-cover image so the in-app preview renders rich. If the title +
-excerpt + URL together exceed 300 chars, the excerpt is split across
-continuation reply posts numbered `(2/N)`, `(3/N)`, … chained off the
-root via `reply.root` / `reply.parent`. We cap the chain at 4 posts
-total.
 
 ### Comments mirror
 
