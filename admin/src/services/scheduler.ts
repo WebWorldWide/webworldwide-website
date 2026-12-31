@@ -5,12 +5,11 @@
  * Cron entry-point (invoked by scripts/promote-scheduled.sh every 5
  * minutes on the Pi). Walks `site/content/posts/*.md`, finds rows
  * where `draft: true` AND `publish_at <= now()`, flips `draft: false`,
- * writes the file, and (optionally) commits + pushes via the git
- * helper so Hugo's next build picks them up.
+ * writes the file and publishes it through GitHub Pages. Failed pushes are
+ * retried on the next tick, even after the post has left draft state.
  *
  * Designed to be safe to run repeatedly:
- *   - idempotent: a post that's already published (draft: false) is
- *     ignored regardless of its publish_at value
+ *   - idempotent: a published post is only revisited if its push is pending
  *   - per-file: a parse error on one file logs + continues; the rest
  *     still get promoted
  *   - dry-run mode: `--dry-run` lists what would change without
@@ -19,9 +18,11 @@
  * Exit codes:
  *   0  success (promoted ≥0 posts cleanly)
  *   1  fatal error (couldn't read content dir, e.g. site missing)
+ *   2  one or more posts could not be published
  */
 
 import { readdirSync, readFileSync, existsSync } from 'fs';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { parsePost, serializePost } from '../utils/frontmatter.js';
@@ -30,37 +31,69 @@ import { logActivity } from './activity.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-/**
- * Run one promotion pass. Returns the list of promoted filenames.
- *
- * @param {{ siteDir?: string, dryRun?: boolean, now?: number, commit?: (filenames: string[]) => Promise<void> }} [opts]
- * @returns {Promise<{ promoted: string[], errors: { filename: string, error: string }[], dryRun: boolean }>}
- */
 type SchedulerOptions = {
   siteDir?: string;
   dryRun?: boolean;
   now?: number;
   commit?: (filenames: string[]) => Promise<void>;
+  pendingPath?: string;
 };
 
+const defaultSiteDir = () => process.env.SITE_DIR || join(__dirname, '..', '..', '..', 'site');
+const fingerprint = (content: string) => createHash('sha256').update(content).digest('hex');
+
+/** Promote due posts and retry any scheduled push that did not complete. */
 export async function promoteScheduledPosts(opts: SchedulerOptions = {}) {
-  const now = opts.now || Date.now();
-  const siteDir = opts.siteDir || process.env.SITE_DIR || join(__dirname, '..', '..', '..', 'site');
+  const now = opts.now ?? Date.now();
+  const siteDir = opts.siteDir || defaultSiteDir();
   const postsDir = join(siteDir, 'content', 'posts');
   if (!existsSync(postsDir)) {
     throw new Error(`posts directory not found: ${postsDir}`);
   }
 
   /** @type {string[]} */ const promoted = [];
+  const retrying: string[] = [];
   /** @type {{ filename: string, error: string }[]} */ const errors = [];
+  const { pendingPath } = opts;
+  const pending = new Map<string, string>(
+    pendingPath && existsSync(pendingPath) ? JSON.parse(readFileSync(pendingPath, 'utf-8')) : [],
+  );
+  let savedPending = JSON.stringify([...pending]);
+  const savePending = () => {
+    if (!pendingPath || opts.dryRun) return;
+    const state = JSON.stringify([...pending]);
+    if (state !== savedPending) {
+      writeFileAtomic(pendingPath, state);
+      savedPending = state;
+    }
+  };
 
   const files = readdirSync(postsDir).filter((f) => f.endsWith('.md'));
+  for (const file of pending.keys()) {
+    if (!files.includes(file)) pending.delete(file);
+  }
   for (const file of files) {
     const filePath = join(postsDir, file);
     try {
       const raw = readFileSync(filePath, 'utf-8');
       const { data, content } = parsePost(raw);
-      if (data.draft !== true) continue;
+      if (data.draft !== true) {
+        if (pending.has(file)) {
+          if (pending.get(file) === fingerprint(raw)) {
+            retrying.push(file);
+          } else {
+            pending.delete(file);
+            errors.push({
+              filename: file,
+              error:
+                'edited after scheduled promotion; publish from the CMS to send the new version',
+            });
+          }
+        }
+        continue;
+      }
+      // A post put back into draft can be unscheduled, rescheduled, or due again.
+      pending.delete(file);
       if (!data.publish_at) continue;
       const ts = new Date(/** @type {string} */ data.publish_at).getTime();
       if (Number.isNaN(ts)) {
@@ -76,16 +109,12 @@ export async function promoteScheduledPosts(opts: SchedulerOptions = {}) {
       // re-published it. `date` remains the published-on record.
       delete data.publish_at;
       const serialized = serializePost(data, content || '');
-      if (!opts.dryRun) {
-        // No-op guard: only write when the serialized output actually
-        // differs, so we never churn the file (or leave a spurious diff in
-        // the deploy's git tree) when nothing logically changed.
-        if (serialized !== raw) {
-          // Atomic temp+fsync+rename — a power-loss mid-promotion on the Pi
-          // must never leave a half-written post (the whole reason the rest
-          // of the CMS writes through this helper).
-          writeFileAtomic(filePath, serialized);
-        }
+      if (!opts.dryRun && serialized !== raw) {
+        // Record the exact version before the draft flag changes. If the
+        // process exits or GitHub is unavailable, the next tick can retry it.
+        pending.set(file, fingerprint(serialized));
+        savePending();
+        writeFileAtomic(filePath, serialized);
       }
       promoted.push(file);
     } catch (err) {
@@ -100,16 +129,19 @@ export async function promoteScheduledPosts(opts: SchedulerOptions = {}) {
       target: null,
       meta: { count: promoted.length, filenames: promoted },
     });
-    if (opts.commit) {
-      try {
-        await opts.commit(promoted);
-      } catch (err) {
-        errors.push({ filename: '(git)', error: err.message || String(err) });
-      }
+  }
+  const toPublish = [...retrying, ...promoted];
+  if (toPublish.length && opts.commit && !opts.dryRun) {
+    try {
+      await opts.commit(toPublish);
+      for (const file of toPublish) pending.delete(file);
+    } catch (err) {
+      errors.push({ filename: '(git)', error: err.message || String(err) });
     }
   }
+  savePending();
 
-  return { promoted, errors, dryRun: Boolean(opts.dryRun) };
+  return { promoted, retrying, errors, dryRun: Boolean(opts.dryRun) };
 }
 
 /**
@@ -122,19 +154,7 @@ export async function promoteScheduledPosts(opts: SchedulerOptions = {}) {
  */
 export async function defaultCommit(filenames) {
   if (!filenames.length) return;
-  // Reuse the hardened publish path instead of a bare add/commit/push. A bare
-  // push is rejected as non-fast-forward whenever a code deploy or a normal
-  // publish lands on origin/main between 5-min cron ticks — and because the
-  // promoted post is now draft:false on disk, the next idempotent run commits
-  // nothing, so the stranded commit was never retried and the scheduled post
-  // silently never reached the live site. publishChanges() realigns onto the
-  // freshest origin/main (so the push is always a fast-forward), pushes with
-  // retry, and recaptures the on-disk promotion via `git add -A site` — so a
-  // transiently-failed push self-heals on the next promotion. getGitInstance()
-  // resolves the same repo (SITE_DIR/..) the scheduler targets.
-  // publishChanges() resolves on success and throws on a failed push (after
-  // retries) — that throw propagates to promoteScheduledPosts' commit try/catch,
-  // which records it as a (git) error for the run.
+  // Publish onto the latest origin/main using the same transaction as the CMS.
   const { publishChanges } = await import('../utils/git.js');
   // Ship ONLY the promoted posts (+ media, which they may reference) — never
   // unrelated saved-but-unpublished edits like a half-finished homepage change.
@@ -144,14 +164,17 @@ export async function defaultCommit(filenames) {
     paths: [...postPaths, 'site/public'],
   });
 
-  // Announce only once the page is live on GitHub Pages (otherwise the link
-  // cards are missing their image, or point at a not-yet-built page).
-  if (result?.changed && result.commitHash) {
-    const { waitForDeploy } = await import('./deploy-status.js');
-    if (!(await waitForDeploy(result.commitHash))) {
-      console.warn('[scheduler] deploy not confirmed live — skipping cross-posts');
-      return;
-    }
+  if (!result.changed || !result.changedPosts.length) return;
+  const [bluesky, mastodon] = await Promise.all([import('./bluesky.js'), import('./mastodon.js')]);
+  const postToBluesky = bluesky.isConfigured();
+  const postToMastodon = mastodon.isConfigured();
+  if (!postToBluesky && !postToMastodon) return;
+
+  // Wait for live pages only when a social account will announce them.
+  const { waitForDeploy } = await import('./deploy-status.js');
+  if (!(await waitForDeploy(result.commitHash))) {
+    console.warn('[scheduler] deploy not confirmed live — skipping cross-posts');
+    return;
   }
 
   // Bluesky cross-post — best-effort; mirrors the manual /publish route. Without
@@ -161,13 +184,7 @@ export async function defaultCommit(filenames) {
   // runs this INSIDE the cms container, isConfigured() can be true here. Wrapped
   // so a syndication hiccup NEVER fails the promotion.
   try {
-    const bluesky = await import('./bluesky.js');
-    if (
-      result?.changed &&
-      Array.isArray(result.changedPosts) &&
-      result.changedPosts.length > 0 &&
-      bluesky.isConfigured()
-    ) {
+    if (postToBluesky) {
       const { crossPostChangedPosts } = await import('./bluesky-crosspost.js');
       const report = await crossPostChangedPosts(result.changedPosts);
       if (report.posted.length > 0) {
@@ -188,13 +205,7 @@ export async function defaultCommit(filenames) {
 
   // Mastodon cross-post — same best-effort contract as Bluesky above.
   try {
-    const mastodon = await import('./mastodon.js');
-    if (
-      result?.changed &&
-      Array.isArray(result.changedPosts) &&
-      result.changedPosts.length > 0 &&
-      mastodon.isConfigured()
-    ) {
+    if (postToMastodon) {
       const { crossPostChangedPosts } = await import('./mastodon-crosspost.js');
       const report = await crossPostChangedPosts(result.changedPosts);
       if (report.posted.length > 0) {
@@ -217,23 +228,24 @@ export async function defaultCommit(filenames) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const dryRun = process.argv.includes('--dry-run');
   const noCommit = process.argv.includes('--no-commit') || dryRun;
+  const pendingPath = join(defaultSiteDir(), '..', '.git', 'wwwide-scheduled-posts.json');
   (async () => {
     try {
       const result = await promoteScheduledPosts({
         dryRun,
         commit: noCommit ? undefined : defaultCommit,
+        pendingPath: noCommit && !dryRun ? undefined : pendingPath,
       });
       const tag = dryRun ? '[scheduler:dry-run]' : '[scheduler]';
       console.log(`${tag} promoted=${result.promoted.length} errors=${result.errors.length}`);
       if (result.promoted.length) {
         console.log(`${tag} files: ${result.promoted.join(', ')}`);
       }
+      if (result.retrying.length) console.log(`${tag} pending push: ${result.retrying.join(', ')}`);
       for (const e of result.errors) {
         console.warn(`${tag} ERROR ${e.filename}: ${e.error}`);
       }
-      // Non-zero when a promotion's publish failed, so cron/alerting notices
-      // (the post is draft:false on disk but NOT live until the next publish).
-      process.exit(result.errors.some((e) => e.filename === '(git)') ? 2 : 0);
+      process.exitCode = result.errors.length ? 2 : 0;
     } catch (err) {
       console.error('[scheduler] fatal:', err.message || err);
       process.exit(1);

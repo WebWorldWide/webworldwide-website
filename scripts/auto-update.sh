@@ -63,8 +63,15 @@ wwwide_notify_clear auto-update-fetch
 
 LOCAL=$(wwwide_git rev-parse HEAD)
 REMOTE=$(wwwide_git rev-parse refs/remotes/origin/main)
+DEPLOY_REF=refs/wwwide/last-deploy
+# Record the current baseline before the first fast-forward. HEAD can advance
+# even if the subsequent rebuild fails, so it cannot track deployed code.
+if ! DEPLOYED=$(wwwide_git rev-parse --verify -q "$DEPLOY_REF^{commit}"); then
+    DEPLOYED=$LOCAL
+    wwwide_git update-ref "$DEPLOY_REF" "$DEPLOYED"
+fi
 
-if [ "$LOCAL" = "$REMOTE" ]; then
+if [ "$LOCAL" = "$REMOTE" ] && [ "$DEPLOYED" = "$LOCAL" ]; then
     echo "$(date): System is up to date."
     wwwide_notify_clear auto-update-diverged
     exit 0
@@ -78,43 +85,42 @@ if ! wwwide_git merge-base --is-ancestor HEAD "$REMOTE"; then
     exit 1
 fi
 
-echo "$(date): Updates found on origin. Fast-forwarding..."
-# The CMS publishes straight to origin without moving this checkout, so the
-# site/ files it published are already on disk as "local modifications". Stage
-# site/ first: a fast-forward then accepts files whose staged content already
-# equals the incoming commit, and still refuses (safely) if an unpublished edit
-# collides with an incoming change to the same file.
-wwwide_git add -A -- site
-if ! wwwide_git merge --ff-only -q "$REMOTE"; then
+if [ "$LOCAL" != "$REMOTE" ]; then
+    echo "$(date): Updates found on origin. Fast-forwarding..."
+    # Stage CMS content that already matches the incoming commit so Git can
+    # fast-forward while still protecting unpublished edits that collide.
+    wwwide_git add -A -- site
+    if ! wwwide_git merge --ff-only -q "$REMOTE"; then
+        wwwide_git reset -q -- site || true
+        wwwide_notify auto-update-ff 3600 \
+            "Fast-forward to origin/main failed (local edits collide with incoming changes). Run: cd $REPO_DIR && git status"
+        exit 1
+    fi
+    # Leave any still-unpublished CMS edits as plain worktree changes.
     wwwide_git reset -q -- site || true
-    wwwide_notify auto-update-ff 3600 \
-        "Fast-forward to origin/main failed (local edits collide with incoming changes). Run: cd $REPO_DIR && git status"
-    exit 1
+    wwwide_notify_clear auto-update-ff
 fi
-# Leave any still-unpublished CMS edits as plain worktree changes.
-wwwide_git reset -q -- site || true
-wwwide_notify_clear auto-update-ff
 
-# Keep the HOST admin deps in sync — promote-scheduled.sh and
-# dump-webmentions.sh run admin code with the host's node, outside
-# the container. Only reinstall when the lockfile actually changed.
-if ! wwwide_git diff --quiet "$LOCAL" HEAD -- admin/package-lock.json; then
+# Refresh dependencies for scripts run directly on the host. The scheduled
+# publisher and webmention exporter both use the CMS image's dependencies.
+if ! wwwide_git diff --quiet "$LOCAL" "$REMOTE" -- admin/package-lock.json; then
     echo "$(date): admin lockfile changed — refreshing host node_modules..."
     npm ci --omit=dev --prefix "$REPO_DIR/admin" || \
-        echo "$(date): WARNING: host npm ci failed — scheduler/webmention crons may break."
+        echo "$(date): WARNING: host npm ci failed."
 fi
 
 # Content-only updates (CMS publishes touch only site/, which is bind-mounted
 # live) need no container rebuild.
-if wwwide_git diff --quiet "$LOCAL" HEAD -- . ':(exclude)site'; then
-    echo "$(date): Content-only update ($(wwwide_git rev-list --count "$LOCAL..HEAD") commit(s)) — no rebuild needed."
+if wwwide_git diff --quiet "$DEPLOYED" "$REMOTE" -- . ':(exclude)site'; then
+    wwwide_git update-ref "$DEPLOY_REF" "$REMOTE"
+    echo "$(date): Content-only update — no rebuild needed."
     exit 0
 fi
 
 # Rebuild containers gracefully (no "down" — only recreates changed containers)
 # This keeps cloudflared and other unchanged services running during rebuild
 echo "$(date): Rebuilding changed containers..."
-if ! docker compose --project-directory "$DOCKER_DIR" up -d --build --remove-orphans; then
+if ! docker compose --project-directory "$DOCKER_DIR" up -d --build --remove-orphans --wait --wait-timeout 180; then
     wwwide_notify auto-update-rebuild 3600 "docker compose rebuild failed after updating to $(wwwide_git rev-parse --short HEAD) — deployment is incomplete."
     exit 1
 fi
@@ -125,10 +131,14 @@ wwwide_notify_clear auto-update-rebuild
 # the old file, so Caddy never sees the update (a `caddy reload` re-reads the
 # stale copy and reports "config is unchanged"). Restarting the container
 # re-attaches the mount to the new file; Caddy is back in about a second.
-if ! wwwide_git diff --quiet "$LOCAL" HEAD -- docker/Caddyfile docker/caddy-sites.d; then
+if ! wwwide_git diff --quiet "$DEPLOYED" "$REMOTE" -- docker/Caddyfile docker/caddy-sites.d; then
     echo "$(date): Caddyfile changed — restarting Caddy to load it..."
-    docker compose --project-directory "$DOCKER_DIR" restart caddy || \
+    if ! docker compose --project-directory "$DOCKER_DIR" restart caddy; then
         wwwide_notify auto-update-caddy 3600 "Caddy restart failed after updating to $(wwwide_git rev-parse --short HEAD)."
+        exit 1
+    fi
 fi
+wwwide_notify_clear auto-update-caddy
 
+wwwide_git update-ref "$DEPLOY_REF" "$REMOTE"
 echo "$(date): Update and deployment complete."

@@ -5,6 +5,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,3 +105,78 @@ test('invokes the commit callback once when posts are promoted', skipOpts(), asy
   assert.ok(committed);
   assert.ok(committed.includes('commit-me.md'));
 });
+
+test(
+  'retries a scheduled push after Git becomes available without publishing unrelated edits',
+  skipOpts(),
+  async (t) => {
+    const { defaultCommit, promoteScheduledPosts } = await import('../src/services/scheduler.js');
+    const repo = join(tempDir, 'publishing');
+    const remote = join(tempDir, 'publishing.git');
+    const siteDir = join(repo, 'site');
+    const filename = 'retry.md';
+    const postPath = join(siteDir, 'content', 'posts', filename);
+    const pendingPath = join(repo, '.git', 'scheduled.json');
+    const git = (cwd, ...args) =>
+      execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const originalSiteDir = process.env.SITE_DIR;
+    process.env.SITE_DIR = siteDir;
+    t.after(() => {
+      process.env.SITE_DIR = originalSiteDir;
+    });
+    for (const key of [
+      'BLUESKY_HANDLE',
+      'BLUESKY_APP_PASSWORD',
+      'MASTODON_INSTANCE',
+      'MASTODON_ACCESS_TOKEN',
+    ]) {
+      const value = process.env[key];
+      delete process.env[key];
+      t.after(() => {
+        if (value !== undefined) process.env[key] = value;
+      });
+    }
+
+    mkdirSync(join(siteDir, 'content', 'posts'), { recursive: true });
+    mkdirSync(join(siteDir, 'public'));
+    writeFileSync(join(siteDir, 'public', 'cover.txt'), 'cover\n');
+    writeFileSync(join(siteDir, 'site.toml'), 'original\n');
+    writeFileSync(
+      postPath,
+      '---\ntitle: Retry\ndraft: true\npublish_at: "2026-01-01T00:00:00Z"\n---\nbody\n',
+    );
+    git(tempDir, 'init', '--bare', '-b', 'main', remote);
+    git(repo, 'init', '-b', 'main');
+    git(repo, 'config', 'user.name', 'Test');
+    git(repo, 'config', 'user.email', 'test@example.com');
+    git(repo, 'add', 'site');
+    git(repo, 'commit', '-m', 'seed');
+    git(repo, 'remote', 'add', 'origin', remote);
+    git(repo, 'push', '-u', 'origin', 'main');
+    writeFileSync(join(siteDir, 'site.toml'), 'unpublished edit\n');
+
+    git(repo, 'remote', 'set-url', 'origin', join(tempDir, 'unreachable.git'));
+    const run = () =>
+      promoteScheduledPosts({
+        siteDir,
+        pendingPath,
+        commit: defaultCommit,
+        now: Date.parse('2026-01-02T00:00:00Z'),
+      });
+    const failed = await run();
+    assert.deepEqual(failed.promoted, [filename]);
+    assert.equal(failed.errors[0]?.filename, '(git)');
+    assert.match(git(remote, 'show', `main:site/content/posts/${filename}`), /draft: true/);
+
+    git(repo, 'remote', 'set-url', 'origin', remote);
+    const retried = await run();
+    assert.deepEqual(retried.promoted, []);
+    assert.deepEqual(retried.retrying, [filename]);
+    assert.deepEqual(retried.errors, []);
+    const published = git(remote, 'show', `main:site/content/posts/${filename}`);
+    assert.match(published, /draft: false/);
+    assert.doesNotMatch(published, /publish_at/);
+    assert.equal(git(remote, 'show', 'main:site/site.toml'), 'original\n');
+    assert.deepEqual((await run()).retrying, []);
+  },
+);
