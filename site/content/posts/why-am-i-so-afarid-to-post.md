@@ -4,8 +4,8 @@ slug: why-am-i-so-afarid-to-post
 draft: false
 date: '2026-12-13T20:33:00.000Z'
 excerpt: ''
-bluesky_uri: at://did:plc:u5mw6ke6jdone4nnfx5tj5vr/app.bsky.feed.post/3n5wutq55pw2o
-mastodon_uri: https://mastodon.social/@webworldwide/117879102743402226
+bluesky_uri: at://did:plc:u5mw6ke6jdone4nnfx5tj5vr/app.bsky.feed.post/3n5wvbgtb722m
+mastodon_uri: https://mastodon.social/@webworldwide/117879132961620341
 ---
 It's been about six months since I last wrote a blog post. There are a lot of reasons for this that I could toss out, like I've been busy or I haven't had any ideas. But that isn't true. I've been busy, sure, but not so busy that I couldn't write. I've also had plenty of ideas. Sometimes, while lying in bed trying to fall asleep, I am almost kept awake by the excitement of an idea I want to write about. But instead of taking the time to write out these ideas and thoughts, I usually just go over them in my own head to the point where I have exhausted my interest in the topic and nothing concrete comes of it. So it could just be laziness preventing me from writing—which is a big part of it, I won't lie—but it's something deeper than that. It's my fear of posting altogether.
 
